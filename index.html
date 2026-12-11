@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>joe vs jake</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          18px/1.5 -apple-system,
+          system-ui,
+          sans-serif;
+        color: #111;
+        background: #fff;
+      }
+      main {
+        max-width: 480px;
+        margin: 0 auto;
+        padding: 18vh 24px 48px;
+        text-align: center;
+      }
+      h1 {
+        font-size: 40px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        margin: 0 0 40px;
+      }
+      button {
+        font: inherit;
+        background: #111;
+        color: #fff;
+        border: 0;
+        border-radius: 10px;
+        padding: 12px 28px;
+        margin: 6px;
+        cursor: pointer;
+      }
+      button.ghost {
+        background: none;
+        color: #111;
+        border: 1px solid #ddd;
+      }
+      .link {
+        background: none;
+        color: #999;
+        padding: 0;
+        margin: 0;
+        font-size: 15px;
+      }
+      .muted {
+        color: #999;
+        font-size: 15px;
+      }
+      .last {
+        font-size: 44px;
+        font-weight: 600;
+        margin: 24px 0 4px;
+        min-height: 66px;
+      }
+      .status {
+        min-height: 27px;
+        margin-bottom: 20px;
+      }
+      .err {
+        color: #c00;
+      }
+      input {
+        font: inherit;
+        font-size: 24px;
+        width: 100%;
+        max-width: 240px;
+        text-align: center;
+        padding: 10px;
+        border: 1px solid #ddd;
+        border-radius: 10px;
+        outline: none;
+      }
+      input:focus {
+        border-color: #111;
+      }
+      .moves {
+        margin-top: 40px;
+        font-family: ui-monospace, Menlo, monospace;
+        font-size: 15px;
+        color: #555;
+        word-spacing: 2px;
+      }
+      .top {
+        display: flex;
+        justify-content: space-between;
+        margin-bottom: 8px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="app"></main>
+    <script type="module">
+      import { Chess } from 'https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm';
+
+      // Shared channel. Each message carries the whole game, so the latest one is enough.
+      const CHANNEL = 'https://ntfy.sh/joevsjake-c6n30yxce';
+
+      const app = document.getElementById('app');
+      let me = localStorage.getItem('me');
+      let game = JSON.parse(localStorage.getItem('game') || 'null'); // { id, created, white, moves: [], result }
+      let view = 'home';
+      let error = '';
+
+      const other = (p) => (p === 'joe' ? 'jake' : 'joe');
+      const esc = (s) =>
+        String(s).replace(
+          /[&<>"]/g,
+          (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c],
+        );
+
+      function board(g) {
+        const c = new Chess();
+        for (const m of g.moves) c.move(m);
+        return c;
+      }
+
+      function toMove(g, c) {
+        return c.turn() === 'w' ? g.white : other(g.white);
+      }
+
+      function outcome(g, c) {
+        if (g.result) return g.result;
+        if (c.isCheckmate()) return `checkmate — ${other(toMove(g, c))} wins`;
+        if (c.isStalemate()) return 'stalemate — draw';
+        if (c.isDraw()) return 'draw';
+        return '';
+      }
+
+      function accept(g) {
+        if (!g || !g.id || !Array.isArray(g.moves)) return;
+        if (game) {
+          if (g.id === game.id) {
+            if (g.moves.length < game.moves.length) return;
+            if (g.moves.length === game.moves.length && (!g.result || game.result)) return;
+          } else if (g.created < game.created) return;
+        }
+        try {
+          board(g);
+        } catch {
+          return;
+        }
+        if ((!game || g.id !== game.id) && !g.moves.length) view = 'game'; // opponent just started a game
+        game = g;
+        localStorage.setItem('game', JSON.stringify(game));
+        render();
+      }
+
+      function send(g) {
+        accept(g);
+        fetch(CHANNEL, { method: 'POST', body: JSON.stringify(g) }).catch(() => {
+          error = 'not sent — check your connection';
+          render();
+        });
+      }
+
+      function newGame() {
+        if (
+          game &&
+          !outcome(game, board(game)) &&
+          game.moves.length &&
+          !confirm('abandon the current game?')
+        )
+          return;
+        const now = Date.now();
+        send({
+          id: now.toString(36) + Math.random().toString(36).slice(2, 6),
+          created: now,
+          white: Math.random() < 0.5 ? 'joe' : 'jake',
+          moves: [],
+          result: '',
+        });
+        view = 'game';
+        render();
+      }
+
+      function play(text) {
+        const c = board(game);
+        const raw = text.trim().replace(/0/g, 'O');
+        try {
+          const m = c.move(raw);
+          error = '';
+          send({ ...game, moves: [...game.moves, m.san] });
+        } catch {
+          error = `illegal: ${text.trim()}`;
+          render();
+        }
+      }
+
+      function render() {
+        if (!me) {
+          app.innerHTML = `<h1>who are you?</h1>
+      <button data-me="joe">joe</button><button data-me="jake">jake</button>`;
+          app.querySelectorAll('[data-me]').forEach(
+            (b) =>
+              (b.onclick = () => {
+                me = b.dataset.me;
+                localStorage.setItem('me', me);
+                render();
+              }),
+          );
+          return;
+        }
+
+        if (view === 'home' || !game) {
+          const live = game && !outcome(game, board(game));
+          app.innerHTML = `<h1>joe vs jake</h1>
+      <div><button id="new">new game</button>${game ? `<button class="ghost" id="open">${live ? 'continue' : 'last game'}</button>` : ''}</div>
+      <p class="muted" style="margin-top:48px">you are ${me} · <button class="link" id="swap">switch</button></p>`;
+          app.querySelector('#new').onclick = newGame;
+          const open = app.querySelector('#open');
+          if (open)
+            open.onclick = () => {
+              view = 'game';
+              error = '';
+              render();
+            };
+          app.querySelector('#swap').onclick = () => {
+            me = other(me);
+            localStorage.setItem('me', me);
+            render();
+          };
+          return;
+        }
+
+        const c = board(game);
+        const over = outcome(game, c);
+        const mine = !over && toMove(game, c) === me;
+        const myColor = game.white === me ? 'white' : 'black';
+        const last = game.moves.at(-1);
+        const lastBy = last ? (game.moves.length % 2 ? game.white : other(game.white)) : '';
+
+        let status;
+        if (over) status = over;
+        else if (mine) status = c.inCheck() ? 'check — your move' : 'your move';
+        else status = `${other(me)} to move`;
+
+        let moves = '';
+        for (let i = 0; i < game.moves.length; i += 2) {
+          moves += `<span style="white-space:nowrap">${i / 2 + 1}. ${esc(game.moves[i])} ${esc(game.moves[i + 1] ?? '')}</span>&nbsp;&nbsp; `;
+        }
+
+        app.innerHTML = `
+    <div class="top"><button class="link" id="back">← back</button>${over ? '' : '<button class="link" id="resign">resign</button>'}</div>
+    <p class="muted">you are ${myColor}</p>
+    <div class="last">${last ? esc(last) : '—'}</div>
+    <p class="muted">${last ? (lastBy === me ? 'you played' : `${lastBy} played`) : 'white to start'}</p>
+    <div class="status ${error ? 'err' : ''}">${esc(error || status)}</div>
+    <form id="f" ${mine ? '' : 'hidden'}><input id="in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e4"></form>
+    <div class="moves">${moves}</div>`;
+
+        app.querySelector('#back').onclick = () => {
+          view = 'home';
+          error = '';
+          render();
+        };
+        const resign = app.querySelector('#resign');
+        if (resign)
+          resign.onclick = () => {
+            if (confirm('resign?')) send({ ...game, result: `${me} resigned — ${other(me)} wins` });
+          };
+        const input = app.querySelector('#in');
+        app.querySelector('#f').onsubmit = (e) => {
+          e.preventDefault();
+          if (input.value.trim()) play(input.value);
+        };
+        if (mine) input.focus();
+      }
+
+      function listen() {
+        const es = new EventSource(CHANNEL + '/sse?since=all');
+        es.onmessage = (e) => {
+          try {
+            const msg = JSON.parse(e.data);
+            if (msg.event === 'message') accept(JSON.parse(msg.message));
+          } catch {}
+        };
+      }
+
+      render();
+      listen();
+    </script>
+  </body>
+</html>
